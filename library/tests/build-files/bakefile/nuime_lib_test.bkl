@@ -27,12 +27,14 @@ program nuime_lib_tests : Nuime, IshikoTestFramework
 
     headers
     {
+        ../../src/ConfigTests.hpp
         ../../src/EngineTests.hpp
     }
 
     sources
     {
         ../../src/main.cpp
+        ../../src/ConfigTests.cpp
         ../../src/EngineTests.cpp
     }
 }

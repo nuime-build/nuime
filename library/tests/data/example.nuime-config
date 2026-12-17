@@ -1,0 +1,8 @@
+%YAML 1.2
+---
+nuime-config-version: "0.1"
+resolve:
+  - url-prefix: https://github.com/
+    path: external/
+  - url-prefix: https://github.com/ishiko-cpp/
+    path: Projects/ishiko/cpp/
