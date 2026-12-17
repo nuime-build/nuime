@@ -21,6 +21,8 @@ private:
     static void ExportToCMakeTest6(Ishiko::Test& test);
     static void ExportToCMakeTest7(Ishiko::Test& test);
     static void ExportToCMakeTest8(Ishiko::Test& test);
+    static void ExportToCMakeTest9(Ishiko::Test& test);
+    static void ExportToCMakeTest10(Ishiko::Test& test);
 };
 
 #endif

@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.16)
+project(example LANGUAGES CXX ASM_NASM)
+
+set(CPP_SOURCE_FILES
+    src/my_library.cpp
+)
+
+set(NASM_SOURCE_FILES
+    src/my_function.asm
+)
+
+add_library(example STATIC
+    ${CPP_SOURCE_FILES}
+    ${NASM_SOURCE_FILES}
+)
