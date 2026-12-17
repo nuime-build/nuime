@@ -1,0 +1,20 @@
+%YAML 1.2
+---
+nuime-version: "0.1"
+name: example
+targets:
+  - name: lib
+    labels:
+      - nuime:code:static-library
+    input-groups:
+      - labels:
+          - nuime:code:cpp-source
+        inputs:
+          - src/my_library.cpp
+      - labels:
+          - nuime:code:nasm-source
+        inputs:
+          - src/my_function.asm
+    output-groups:
+      - outputs:
+          - example
