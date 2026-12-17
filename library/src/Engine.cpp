@@ -59,6 +59,54 @@ std::string CompileConfigurationTag(const NuimeStructuredFilename::Tag& tag)
     return result;
 }
 
+// Only executables and static libraries are exported for now, everything else is silently ignored.
+bool IsExported(const NuimeTarget& target)
+{
+    return target.hasLabel(WellKnownStrings::k_executable) || target.hasLabel(WellKnownStrings::k_static_library);
+}
+
+// Returns the CMake languages the project needs: a language is only listed when an exported target has sources in
+// it, because CMake fails to configure a project that lists a language whose compiler isn't installed. With no
+// sources at all, NONE stops CMake from enabling its default languages.
+std::vector<std::string> GetCMakeLanguages(const std::vector<NuimeRecipe>& recipes)
+{
+    bool has_cpp_sources = false;
+    bool has_nasm_sources = false;
+    for (const NuimeRecipe& recipe : recipes)
+    {
+        if (!IsExported(recipe.target()))
+        {
+            continue;
+        }
+        for (const NuimeInputGroup& input_group : recipe.inputGroups())
+        {
+            if (input_group.hasLabel(WellKnownStrings::k_cpp_source))
+            {
+                has_cpp_sources = true;
+            }
+            if (input_group.hasLabel(WellKnownStrings::k_nasm_source))
+            {
+                has_nasm_sources = true;
+            }
+        }
+    }
+
+    std::vector<std::string> languages;
+    if (has_cpp_sources)
+    {
+        languages.push_back("CXX");
+    }
+    if (has_nasm_sources)
+    {
+        languages.push_back("ASM_NASM");
+    }
+    if (languages.empty())
+    {
+        languages.push_back("NONE");
+    }
+    return languages;
+}
+
 // Writes a set() command for each recognised source/header input group and records a reference to the
 // variable it defines, and gathers the user include directories declared on those groups. Paths are
 // resolved against each group's base (relative to the build file's directory) and then re-expressed
@@ -72,11 +120,15 @@ void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGrou
         std::string variable_name;
         if (input_group.hasLabel(WellKnownStrings::k_cpp_source))
         {
-            variable_name = "SOURCE_FILES";
+            variable_name = "CPP_SOURCE_FILES";
         }
         else if (input_group.hasLabel(WellKnownStrings::k_cpp_header))
         {
-            variable_name = "HEADER_FILES";
+            variable_name = "CPP_HEADER_FILES";
+        }
+        else if (input_group.hasLabel(WellKnownStrings::k_nasm_source))
+        {
+            variable_name = "NASM_SOURCE_FILES";
         }
         else
         {
@@ -133,7 +185,7 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
     }
 
     writer.writeCMakeMinimumRequiredCommand("3.16");
-    writer.writeProjectCommand(m_build_file.name());
+    writer.writeProjectCommand(m_build_file.name(), GetCMakeLanguages(m_build_file.recipes()));
 
     // A group's base and inputs give a path relative to the build file's directory (unless the base
     // is absolute). CMake needs each source relative to the generated CMakeLists.txt instead.
@@ -146,14 +198,14 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
     {
         const NuimeTarget& target = recipe.target();
 
-        // Check for the executable label first, then static library. For now we only handle these two
-        // and silently ignore everything else.
-        bool is_executable = target.hasLabel(WellKnownStrings::k_executable);
-        bool is_static_library = target.hasLabel(WellKnownStrings::k_static_library);
-        if (!is_executable && !is_static_library)
+        if (!IsExported(target))
         {
             continue;
         }
+
+        // Check for the executable label first, then static library.
+        bool is_executable = target.hasLabel(WellKnownStrings::k_executable);
+        bool is_static_library = target.hasLabel(WellKnownStrings::k_static_library);
 
         // Each recognised input group becomes a CMake variable (referenced by add_library/add_executable),
         // and the user include directories declared on those groups become the target's PRIVATE include
