@@ -2,9 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "Engine.hpp"
+#include "ErrorCategory.hpp"
 #include <Nuime/BuildFiles/CMake/CMakeListsWriter.hpp>
 #include <Nuime/BuildFiles/Nuime/NuimeWellKnownStrings.hpp>
+#include <Ishiko/BasePlatform.hpp>
 #include <boost/filesystem.hpp>
+#include <cctype>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace Nuime;
 
@@ -42,6 +49,95 @@ std::string ToVSPlatformName(const std::string& architecture)
         return "ARM64";
     }
     return architecture;
+}
+
+// Maps a nuime platform axis value to the CMake condition that holds when building for that platform. Fails
+// for a value with no CMake equivalent yet.
+std::string ToCMakePlatformCondition(const std::string& platform, Ishiko::Error& error)
+{
+    if (platform == Ishiko::PlatformNames::k_windows)
+    {
+        return "WIN32";
+    }
+    if (platform == Ishiko::PlatformNames::k_linux)
+    {
+        return "CMAKE_SYSTEM_NAME STREQUAL \"Linux\"";
+    }
+    Fail(ErrorCategory::Value::generic_error, "unsupported platform: " + platform, __FILE__, __LINE__, error);
+    return "";
+}
+
+// Compiles an input group's conditions to the condition of a CMake if() command: the values of one condition
+// are alternatives (OR) and all the conditions must hold (AND). Fails if there are no conditions, callers
+// must handle unconditional groups separately. An axis or a value that can't be compiled also fails rather than
+// leaving the group unconditional, which would silently build platform-specific files everywhere.
+std::string CompileConditions(const std::vector<NuimeCondition>& conditions, Ishiko::Error& error)
+{
+    if (conditions.empty())
+    {
+        Fail(ErrorCategory::Value::generic_error, "no conditions to compile", __FILE__, __LINE__, error);
+        return "";
+    }
+
+    std::string result;
+    for (const NuimeCondition& condition : conditions)
+    {
+        if (condition.axis() != WellKnownStrings::k_platform)
+        {
+            Fail(ErrorCategory::Value::generic_error, "unsupported condition axis: " + condition.axis(), __FILE__,
+                __LINE__, error);
+            return "";
+        }
+        if (condition.values().empty())
+        {
+            Fail(ErrorCategory::Value::generic_error, "condition on axis " + condition.axis() + " has no values",
+                __FILE__, __LINE__, error);
+            return "";
+        }
+
+        std::string alternatives;
+        for (const std::string& value : condition.values())
+        {
+            std::string platform_condition = ToCMakePlatformCondition(value, error);
+            if (error)
+            {
+                return "";
+            }
+            if (!alternatives.empty())
+            {
+                alternatives += " OR ";
+            }
+            alternatives += platform_condition;
+        }
+
+        if ((conditions.size() > 1) && (condition.values().size() > 1))
+        {
+            alternatives = "(" + alternatives + ")";
+        }
+        if (!result.empty())
+        {
+            result += " AND ";
+        }
+        result += alternatives;
+    }
+    return result;
+}
+
+// Include directories grouped by the CMake condition under which they apply.
+typedef std::vector<std::pair<std::string, std::vector<std::string>>> ConditionalDirectories;
+
+void AddConditionalDirectory(ConditionalDirectories& directories, const std::string& condition,
+    const std::string& directory)
+{
+    for (auto& entry : directories)
+    {
+        if (entry.first == condition)
+        {
+            entry.second.push_back(directory);
+            return;
+        }
+    }
+    directories.push_back(std::make_pair(condition, std::vector<std::string>(1, directory)));
 }
 
 // Compiles a configuration tag to the piece of an OUTPUT_NAME it contributes: a build-time choice in
@@ -107,32 +203,131 @@ std::vector<std::string> GetCMakeLanguages(const std::vector<NuimeRecipe>& recip
     return languages;
 }
 
-// Writes a set() command for each recognised source/header input group and records a reference to the
-// variable it defines, and gathers the user include directories declared on those groups. Paths are
-// resolved against each group's base (relative to the build file's directory) and then re-expressed
-// relative to the generated CMakeLists.txt directory.
-void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGroup>& input_groups,
-    const boost::filesystem::path& build_file_dir, const boost::filesystem::path& output_dir,
-    std::vector<std::string>& variable_references, std::vector<std::string>& private_include_directories)
+// Returns the part of a variable name that identifies the platforms a group is restricted to: the condition
+// values in upper case, joined with underscores, e.g. WINDOWS. Only valid once the conditions compiled.
+std::string GetPlatformTag(const std::vector<NuimeCondition>& conditions)
 {
+    std::string result;
+    for (const NuimeCondition& condition : conditions)
+    {
+        for (const std::string& value : condition.values())
+        {
+            if (!result.empty())
+            {
+                result += "_";
+            }
+            for (char c : value)
+            {
+                result += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+        }
+    }
+    return result;
+}
+
+// The files of one kind, e.g. C++ sources, that are only part of the build when a condition holds.
+struct ConditionalFiles
+{
+    std::string m_condition;
+    std::string m_platform_tag;
+    std::string m_variable_name;
+    std::vector<std::string> m_files;
+};
+
+// All the files of one kind: those that are always part of the build and those that depend on a condition, with
+// one entry per distinct condition.
+struct FilesOfKind
+{
+    std::string m_language;
+    std::string m_kind;
+    std::string m_variable_name;
+    std::vector<std::string> m_files;
+    std::vector<ConditionalFiles> m_conditional_files;
+};
+
+// What the input groups of a recipe contribute to the CMake file.
+struct RecipeInputs
+{
+    std::vector<FilesOfKind> m_files;
+    std::vector<std::string> m_include_directories;
+    ConditionalDirectories m_conditional_include_directories;
+};
+
+FilesOfKind& GetOrAddFilesOfKind(std::vector<FilesOfKind>& all_files, const std::string& language,
+    const std::string& kind)
+{
+    for (FilesOfKind& files : all_files)
+    {
+        if ((files.m_language == language) && (files.m_kind == kind))
+        {
+            return files;
+        }
+    }
+    FilesOfKind files;
+    files.m_language = language;
+    files.m_kind = kind;
+    all_files.push_back(files);
+    return all_files.back();
+}
+
+ConditionalFiles& GetOrAddConditionalFiles(std::vector<ConditionalFiles>& all_files, const std::string& condition,
+    const std::string& platform_tag)
+{
+    for (ConditionalFiles& files : all_files)
+    {
+        if (files.m_condition == condition)
+        {
+            return files;
+        }
+    }
+    ConditionalFiles files;
+    files.m_condition = condition;
+    files.m_platform_tag = platform_tag;
+    all_files.push_back(files);
+    return all_files.back();
+}
+
+// Resolves a path against the build file's directory and re-expresses it relative to the directory of the
+// generated CMakeLists.txt.
+std::string ToOutputRelativePath(const boost::filesystem::path& path, const boost::filesystem::path& build_file_dir,
+    const boost::filesystem::path& output_dir)
+{
+    boost::filesystem::path result = path;
+    if (result.is_relative())
+    {
+        result = build_file_dir / result;
+    }
+    return result.lexically_normal().lexically_relative(output_dir).generic_string();
+}
+
+// Gathers the files of the recognised source/header input groups, and the user include directories declared on
+// those groups. Groups of the same kind with the same condition are merged.
+RecipeInputs CollectInputs(const std::vector<NuimeInputGroup>& input_groups,
+    const boost::filesystem::path& build_file_dir, const boost::filesystem::path& output_dir, Ishiko::Error& error)
+{
+    RecipeInputs result;
     for (const NuimeInputGroup& input_group : input_groups)
     {
-        std::string variable_name;
+        std::string language;
+        std::string kind;
         if (input_group.hasLabel(WellKnownStrings::k_cpp_source))
         {
-            variable_name = "CPP_SOURCE_FILES";
+            language = "CPP";
+            kind = "SOURCE_FILES";
         }
         else if (input_group.hasLabel(WellKnownStrings::k_cpp_header))
         {
-            variable_name = "CPP_HEADER_FILES";
+            language = "CPP";
+            kind = "HEADER_FILES";
         }
         else if (input_group.hasLabel(WellKnownStrings::k_nasm_source))
         {
-            variable_name = "NASM_SOURCE_FILES";
+            language = "NASM";
+            kind = "SOURCE_FILES";
         }
         else
         {
-            // Only recognised input kinds map to a variable for now.
+            // Only recognised input kinds are exported for now.
             continue;
         }
 
@@ -140,31 +335,93 @@ void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGrou
         std::vector<std::string> files;
         for (const NuimeInput& input : input_group.inputs())
         {
-            boost::filesystem::path source = base / input.asString();
-            if (source.is_relative())
-            {
-                source = build_file_dir / source;
-            }
-            source = source.lexically_normal();
-            files.push_back(source.lexically_relative(output_dir).generic_string());
+            files.push_back(ToOutputRelativePath(base / input.asString(), build_file_dir, output_dir));
         }
 
-        writer.writeBlankLine();
-        writer.writeSetCommand(variable_name, files);
-        variable_references.push_back("${" + variable_name + "}");
-
+        std::vector<std::string> include_directories;
         for (const NuimeProperty& property : input_group.properties().properties())
         {
             if (property.name() == WellKnownStrings::k_cpp_user_include_directories)
             {
-                boost::filesystem::path directory(property.value());
-                if (directory.is_relative())
-                {
-                    directory = build_file_dir / directory;
-                }
-                directory = directory.lexically_normal();
-                private_include_directories.push_back(directory.lexically_relative(output_dir).generic_string());
+                include_directories.push_back(ToOutputRelativePath(property.value(), build_file_dir, output_dir));
             }
+        }
+
+        FilesOfKind& files_of_kind = GetOrAddFilesOfKind(result.m_files, language, kind);
+        if (input_group.conditions().empty())
+        {
+            files_of_kind.m_files.insert(files_of_kind.m_files.end(), files.begin(), files.end());
+            result.m_include_directories.insert(result.m_include_directories.end(), include_directories.begin(),
+                include_directories.end());
+        }
+        else
+        {
+            std::string condition = CompileConditions(input_group.conditions(), error);
+            if (error)
+            {
+                return result;
+            }
+
+            ConditionalFiles& conditional_files = GetOrAddConditionalFiles(files_of_kind.m_conditional_files,
+                condition, GetPlatformTag(input_group.conditions()));
+            conditional_files.m_files.insert(conditional_files.m_files.end(), files.begin(), files.end());
+            for (const std::string& directory : include_directories)
+            {
+                AddConditionalDirectory(result.m_conditional_include_directories, condition, directory);
+            }
+        }
+    }
+    return result;
+}
+
+// Names the variable for each kind, e.g. CPP_SOURCE_FILES, and for each condition within it, e.g.
+// CPP_WINDOWS_SOURCE_FILES. Different conditions can have the same platform tag, in which case a number is added
+// to keep the names distinct, e.g. CPP_WINDOWS_LINUX_2_SOURCE_FILES.
+void AssignVariableNames(RecipeInputs& inputs)
+{
+    for (FilesOfKind& files : inputs.m_files)
+    {
+        files.m_variable_name = files.m_language + "_" + files.m_kind;
+
+        std::set<std::string> used_names;
+        for (ConditionalFiles& conditional_files : files.m_conditional_files)
+        {
+            std::string prefix = files.m_language + "_" + conditional_files.m_platform_tag;
+            std::string name = prefix + "_" + files.m_kind;
+            for (int i = 2; !used_names.insert(name).second; ++i)
+            {
+                name = prefix + "_" + std::to_string(i) + "_" + files.m_kind;
+            }
+            conditional_files.m_variable_name = name;
+        }
+    }
+}
+
+// Writes the variables holding the files. The conditional files have variables of their own, which are appended
+// to the variable for their kind inside if() blocks. The variable for the kind is always set, even if empty, so
+// that nothing inherited from an enclosing scope leaks in when no condition holds.
+void WriteInputs(CMakeListsWriter& writer, const RecipeInputs& inputs)
+{
+    for (const FilesOfKind& files : inputs.m_files)
+    {
+        writer.writeBlankLine();
+        writer.writeSetCommand(files.m_variable_name, files.m_files);
+        for (const ConditionalFiles& conditional_files : files.m_conditional_files)
+        {
+            writer.writeBlankLine();
+            writer.writeSetCommand(conditional_files.m_variable_name, conditional_files.m_files);
+        }
+    }
+
+    for (const FilesOfKind& files : inputs.m_files)
+    {
+        for (const ConditionalFiles& conditional_files : files.m_conditional_files)
+        {
+            writer.writeBlankLine();
+            writer.writeIfCommand(conditional_files.m_condition);
+            writer.writeListAppendCommand(files.m_variable_name,
+                std::vector<std::string>(1, "${" + conditional_files.m_variable_name + "}"));
+            writer.writeEndIfCommand();
         }
     }
 }
@@ -209,11 +466,20 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
 
         // Each recognised input group becomes a CMake variable (referenced by add_library/add_executable),
         // and the user include directories declared on those groups become the target's PRIVATE include
-        // directories.
+        // directories, under the same conditions as the groups that declare them.
+        RecipeInputs inputs = CollectInputs(recipe.inputGroups(), build_file_dir, output_dir, error);
+        if (error)
+        {
+            return;
+        }
+        AssignVariableNames(inputs);
+        WriteInputs(writer, inputs);
+
         std::vector<std::string> variable_references;
-        std::vector<std::string> private_include_directories;
-        WriteInputGroups(writer, recipe.inputGroups(), build_file_dir, output_dir, variable_references,
-            private_include_directories);
+        for (const FilesOfKind& files : inputs.m_files)
+        {
+            variable_references.push_back("${" + files.m_variable_name + "}");
+        }
 
         // The artifact name is the recipe's first output, falling back to the target name. The base of
         // that same output group, if any, is the directory the built artifact should be placed in.
@@ -298,10 +564,17 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
             writer.writeSetTargetPropertiesCommand(name, "OUTPUT_NAME", output_name);
         }
 
-        if (!private_include_directories.empty())
+        if (!inputs.m_include_directories.empty())
         {
             writer.writeBlankLine();
-            writer.writeTargetIncludeDirectoriesCommand(name, "PRIVATE", private_include_directories);
+            writer.writeTargetIncludeDirectoriesCommand(name, "PRIVATE", inputs.m_include_directories);
+        }
+        for (const auto& entry : inputs.m_conditional_include_directories)
+        {
+            writer.writeBlankLine();
+            writer.writeIfCommand(entry.first);
+            writer.writeTargetIncludeDirectoriesCommand(name, "PRIVATE", entry.second);
+            writer.writeEndIfCommand();
         }
     }
 

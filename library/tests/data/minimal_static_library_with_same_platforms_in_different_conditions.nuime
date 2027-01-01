@@ -1,0 +1,45 @@
+%YAML 1.2
+---
+nuime-version: "0.1"
+name: example
+targets:
+  - name: lib
+    labels:
+      - nuime:code:static-library
+    input-groups:
+      - labels:
+          - nuime:code:cpp-source
+        inputs:
+          - src/my_library.cpp
+      - labels:
+          - nuime:code:cpp-source
+        conditions:
+          - axis: nuime:platform
+            values:
+              - windows
+              - linux
+        inputs:
+          - src/either1.cpp
+      - labels:
+          - nuime:code:cpp-source
+        conditions:
+          - axis: nuime:platform
+            values:
+              - windows
+          - axis: nuime:platform
+            values:
+              - linux
+        inputs:
+          - src/both.cpp
+      - labels:
+          - nuime:code:cpp-source
+        conditions:
+          - axis: nuime:platform
+            values:
+              - windows
+              - linux
+        inputs:
+          - src/either2.cpp
+    output-groups:
+      - outputs:
+          - example
