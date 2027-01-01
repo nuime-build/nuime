@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(example LANGUAGES CXX)
+
+set(CPP_SOURCE_FILES
+    src/my_library1.cpp
+    src/my_library2.cpp
+)
+
+add_library(example STATIC
+    ${CPP_SOURCE_FILES}
+)
