@@ -5,7 +5,6 @@
 #include <Nuime/BuildFiles/CMake/CMakeListsWriter.hpp>
 #include <Nuime/BuildFiles/Nuime/NuimeWellKnownStrings.hpp>
 #include <boost/filesystem.hpp>
-#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -110,6 +109,22 @@ std::vector<std::string> GetCMakeLanguages(const std::vector<NuimeRecipe>& recip
     return languages;
 }
 
+// The kinds of input that are exported for now.
+enum class InputKind
+{
+    cpp_header,
+    cpp_source,
+    nasm_source
+};
+
+// A recognised input group, with its paths relative to the generated CMakeLists.txt directory.
+struct CollectedGroup
+{
+    InputKind m_kind;
+    std::vector<std::string> m_files;
+    std::vector<std::string> m_include_directories;
+};
+
 // A CMake variable and the files it lists.
 struct FilesVariable
 {
@@ -124,37 +139,35 @@ struct CollectedInputs
     std::vector<std::string> m_private_include_directories;
 };
 
-// Gathers the files of the recognised source/header input groups, and the user include directories declared on
-// those groups. Groups of the same kind are merged into one variable. Paths are resolved against each group's
-// base (relative to the build file's directory) and then re-expressed relative to the generated CMakeLists.txt
-// directory.
-CollectedInputs CollectInputs(const std::vector<NuimeInputGroup>& input_groups,
+// Gathers the recognised source/header input groups, with the files and the user include directories declared on
+// each. Paths are resolved against the group's base (relative to the build file's directory) and then
+// re-expressed relative to the generated CMakeLists.txt directory.
+std::vector<CollectedGroup> CollectGroups(const std::vector<NuimeInputGroup>& input_groups,
     const boost::filesystem::path& build_file_dir, const boost::filesystem::path& output_dir)
 {
-    CollectedInputs result;
+    std::vector<CollectedGroup> result;
     for (const NuimeInputGroup& input_group : input_groups)
     {
-        std::string variable_name;
+        CollectedGroup group;
         if (input_group.hasLabel(WellKnownStrings::k_cpp_source))
         {
-            variable_name = "CPP_SOURCE_FILES";
+            group.m_kind = InputKind::cpp_source;
         }
         else if (input_group.hasLabel(WellKnownStrings::k_cpp_header))
         {
-            variable_name = "CPP_HEADER_FILES";
+            group.m_kind = InputKind::cpp_header;
         }
         else if (input_group.hasLabel(WellKnownStrings::k_nasm_source))
         {
-            variable_name = "NASM_SOURCE_FILES";
+            group.m_kind = InputKind::nasm_source;
         }
         else
         {
-            // Only recognised input kinds map to a variable for now.
+            // Only recognised input kinds are exported for now.
             continue;
         }
 
         boost::filesystem::path base(input_group.base());
-        std::vector<std::string> files;
         for (const NuimeInput& input : input_group.inputs())
         {
             boost::filesystem::path source = base / input.asString();
@@ -163,21 +176,7 @@ CollectedInputs CollectInputs(const std::vector<NuimeInputGroup>& input_groups,
                 source = build_file_dir / source;
             }
             source = source.lexically_normal();
-            files.push_back(source.lexically_relative(output_dir).generic_string());
-        }
-
-        auto variable = std::find_if(result.m_variables.begin(), result.m_variables.end(),
-            [&variable_name](const FilesVariable& other) { return (other.m_name == variable_name); });
-        if (variable == result.m_variables.end())
-        {
-            FilesVariable new_variable;
-            new_variable.m_name = variable_name;
-            new_variable.m_files = files;
-            result.m_variables.push_back(new_variable);
-        }
-        else
-        {
-            variable->m_files.insert(variable->m_files.end(), files.begin(), files.end());
+            group.m_files.push_back(source.lexically_relative(output_dir).generic_string());
         }
 
         for (const NuimeProperty& property : input_group.properties().properties())
@@ -190,10 +189,59 @@ CollectedInputs CollectInputs(const std::vector<NuimeInputGroup>& input_groups,
                     directory = build_file_dir / directory;
                 }
                 directory = directory.lexically_normal();
-                result.m_private_include_directories.push_back(
-                    directory.lexically_relative(output_dir).generic_string());
+                group.m_include_directories.push_back(directory.lexically_relative(output_dir).generic_string());
             }
         }
+
+        result.push_back(group);
+    }
+    return result;
+}
+
+// Returns the CMake variable that lists the files of all the groups of a kind.
+std::string GetVariableName(InputKind kind)
+{
+    switch (kind)
+    {
+    case InputKind::cpp_header:
+        return "CPP_HEADER_FILES";
+
+    case InputKind::cpp_source:
+        return "CPP_SOURCE_FILES";
+
+    case InputKind::nasm_source:
+        return "NASM_SOURCE_FILES";
+    }
+    return "";
+}
+
+// Decides which variables to define: one for each kind that has at least one group, listing the files of all the
+// groups of that kind.
+CollectedInputs AnalyzeGroups(const std::vector<CollectedGroup>& groups)
+{
+    CollectedInputs result;
+    for (InputKind kind : { InputKind::cpp_header, InputKind::cpp_source, InputKind::nasm_source })
+    {
+        FilesVariable variable;
+        variable.m_name = GetVariableName(kind);
+        bool has_groups = false;
+        for (const CollectedGroup& group : groups)
+        {
+            if (group.m_kind == kind)
+            {
+                has_groups = true;
+                variable.m_files.insert(variable.m_files.end(), group.m_files.begin(), group.m_files.end());
+            }
+        }
+        if (has_groups)
+        {
+            result.m_variables.push_back(variable);
+        }
+    }
+    for (const CollectedGroup& group : groups)
+    {
+        result.m_private_include_directories.insert(result.m_private_include_directories.end(),
+            group.m_include_directories.begin(), group.m_include_directories.end());
     }
     return result;
 }
@@ -249,7 +297,8 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
         // Each recognised kind of input becomes a CMake variable (referenced by add_library/add_executable),
         // and the user include directories declared on those groups become the target's PRIVATE include
         // directories.
-        CollectedInputs inputs = CollectInputs(recipe.inputGroups(), build_file_dir, output_dir);
+        std::vector<CollectedGroup> groups = CollectGroups(recipe.inputGroups(), build_file_dir, output_dir);
+        CollectedInputs inputs = AnalyzeGroups(groups);
         WriteInputs(writer, inputs);
 
         std::vector<std::string> variable_references;
