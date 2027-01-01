@@ -3,6 +3,7 @@
 
 #include "ConfigTests.hpp"
 #include "EngineTests.hpp"
+#include "ErrorCategoryTests.hpp"
 #include <Nuime/BuildFiles/linkoptions.hpp>
 #include <Nuime/linkoptions.hpp>
 #include <Ishiko/TestFramework.hpp>
@@ -24,6 +25,7 @@ int main(int argc, char* argv[])
         TestHarness the_test_harness("Nuime Library Tests", configuration);
 
         TestSequence& the_tests = the_test_harness.tests();
+        the_tests.append<ErrorCategoryTests>();
         the_tests.append<ConfigTests>();
         the_tests.append<EngineTests>();
 

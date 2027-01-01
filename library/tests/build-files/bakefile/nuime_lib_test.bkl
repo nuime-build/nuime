@@ -29,6 +29,7 @@ program nuime_lib_tests : Nuime, IshikoTestFramework
     {
         ../../src/ConfigTests.hpp
         ../../src/EngineTests.hpp
+        ../../src/ErrorCategoryTests.hpp
     }
 
     sources
@@ -36,5 +37,6 @@ program nuime_lib_tests : Nuime, IshikoTestFramework
         ../../src/main.cpp
         ../../src/ConfigTests.cpp
         ../../src/EngineTests.cpp
+        ../../src/ErrorCategoryTests.cpp
     }
 }
