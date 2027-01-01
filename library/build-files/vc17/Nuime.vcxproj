@@ -156,11 +156,13 @@
   <ItemGroup>
     <ClCompile Include="..\..\src\Config.cpp" />
     <ClCompile Include="..\..\src\Engine.cpp" />
+    <ClCompile Include="..\..\src\ErrorCategory.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\..\include\Nuime.hpp" />
     <ClInclude Include="..\..\..\include\Nuime\Config.hpp" />
     <ClInclude Include="..\..\..\include\Nuime\Engine.hpp" />
+    <ClInclude Include="..\..\..\include\Nuime\ErrorCategory.hpp" />
     <ClInclude Include="..\..\..\include\Nuime\linkoptions.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
