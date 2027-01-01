@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.16)
+project(example LANGUAGES CXX)
+
+set(CPP_SOURCE_FILES)
+
+set(CPP_WINDOWS_SOURCE_FILES
+    src/my_library_windows.cpp
+)
+
+if(WIN32)
+    list(APPEND CPP_SOURCE_FILES
+        ${CPP_WINDOWS_SOURCE_FILES}
+    )
+endif()
+
+add_library(example STATIC
+    ${CPP_SOURCE_FILES}
+)
