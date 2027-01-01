@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "Engine.hpp"
+#include "ErrorCategory.hpp"
 #include <Nuime/BuildFiles/CMake/CMakeListsWriter.hpp>
 #include <Nuime/BuildFiles/Nuime/NuimeWellKnownStrings.hpp>
+#include <Ishiko/BasePlatform.hpp>
 #include <boost/filesystem.hpp>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -44,6 +47,78 @@ std::string ToVSPlatformName(const std::string& architecture)
         return "ARM64";
     }
     return architecture;
+}
+
+// Maps a nuime platform axis value to the CMake condition that holds when building for that platform. Fails
+// for a value with no CMake equivalent yet.
+std::string ToCMakePlatformCondition(const std::string& platform, Ishiko::Error& error)
+{
+    if (platform == Ishiko::PlatformNames::k_windows)
+    {
+        return "WIN32";
+    }
+    if (platform == Ishiko::PlatformNames::k_linux)
+    {
+        return "CMAKE_SYSTEM_NAME STREQUAL \"Linux\"";
+    }
+    Fail(ErrorCategory::Value::generic_error, "unsupported platform: " + platform, __FILE__, __LINE__, error);
+    return "";
+}
+
+// Compiles an input group's conditions to the condition of a CMake if() command: the values of one condition
+// are alternatives (OR) and all the conditions must hold (AND). Fails if there are no conditions, callers
+// must handle unconditional groups separately. An axis or a value that can't be compiled also fails rather than
+// leaving the group unconditional, which would silently build platform-specific files everywhere.
+std::string CompileConditions(const std::vector<NuimeCondition>& conditions, Ishiko::Error& error)
+{
+    if (conditions.empty())
+    {
+        Fail(ErrorCategory::Value::generic_error, "no conditions to compile", __FILE__, __LINE__, error);
+        return "";
+    }
+
+    std::string result;
+    for (const NuimeCondition& condition : conditions)
+    {
+        if (condition.axis() != WellKnownStrings::k_platform)
+        {
+            Fail(ErrorCategory::Value::generic_error, "unsupported condition axis: " + condition.axis(), __FILE__,
+                __LINE__, error);
+            return "";
+        }
+        if (condition.values().empty())
+        {
+            Fail(ErrorCategory::Value::generic_error, "condition on axis " + condition.axis() + " has no values",
+                __FILE__, __LINE__, error);
+            return "";
+        }
+
+        std::string alternatives;
+        for (const std::string& value : condition.values())
+        {
+            std::string platform_condition = ToCMakePlatformCondition(value, error);
+            if (error)
+            {
+                return "";
+            }
+            if (!alternatives.empty())
+            {
+                alternatives += " OR ";
+            }
+            alternatives += platform_condition;
+        }
+
+        if ((conditions.size() > 1) && (condition.values().size() > 1))
+        {
+            alternatives = "(" + alternatives + ")";
+        }
+        if (!result.empty())
+        {
+            result += " AND ";
+        }
+        result += alternatives;
+    }
+    return result;
 }
 
 // Compiles a configuration tag to the piece of an OUTPUT_NAME it contributes: a build-time choice in
@@ -121,15 +196,25 @@ enum class InputKind
 struct CollectedGroup
 {
     InputKind m_kind;
+    std::vector<NuimeCondition> m_conditions;
     std::vector<std::string> m_files;
     std::vector<std::string> m_include_directories;
 };
 
-// A CMake variable and the files it lists.
+// A CMake variable and the files it lists, which are only part of the build when the condition holds.
+struct ConditionalFilesVariable
+{
+    std::string m_name;
+    std::string m_condition;
+    std::vector<std::string> m_files;
+};
+
+// A CMake variable and the files it lists, plus the variables to append to it when their condition holds.
 struct FilesVariable
 {
     std::string m_name;
     std::vector<std::string> m_files;
+    std::vector<ConditionalFilesVariable> m_conditional_variables;
 };
 
 // What the input groups of a recipe contribute to the CMake file.
@@ -167,6 +252,8 @@ std::vector<CollectedGroup> CollectGroups(const std::vector<NuimeInputGroup>& in
             continue;
         }
 
+        group.m_conditions = input_group.conditions();
+
         boost::filesystem::path base(input_group.base());
         for (const NuimeInput& input : input_group.inputs())
         {
@@ -198,7 +285,7 @@ std::vector<CollectedGroup> CollectGroups(const std::vector<NuimeInputGroup>& in
     return result;
 }
 
-// Returns the CMake variable that lists the files of all the groups of a kind.
+// Returns the CMake variable that lists all the files of a kind.
 std::string GetVariableName(InputKind kind)
 {
     switch (kind)
@@ -215,9 +302,85 @@ std::string GetVariableName(InputKind kind)
     return "";
 }
 
-// Decides which variables to define: one for each kind that has at least one group, listing the files of all the
-// groups of that kind.
-CollectedInputs AnalyzeGroups(const std::vector<CollectedGroup>& groups)
+// Returns the part of a variable name that identifies the platforms a group is restricted to: the condition
+// values in upper case, joined with underscores, e.g. WINDOWS. Only valid once the conditions compiled.
+std::string GetPlatformTag(const std::vector<NuimeCondition>& conditions)
+{
+    std::string result;
+    for (const NuimeCondition& condition : conditions)
+    {
+        for (const std::string& value : condition.values())
+        {
+            if (!result.empty())
+            {
+                result += "_";
+            }
+            for (char c : value)
+            {
+                result += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+        }
+    }
+    return result;
+}
+
+// Returns the CMake variable that lists the files of a kind that depend on some conditions, e.g.
+// CPP_WINDOWS_SOURCE_FILES.
+std::string GetConditionalVariableName(InputKind kind, const std::vector<NuimeCondition>& conditions)
+{
+    std::string platform_tag = GetPlatformTag(conditions);
+    switch (kind)
+    {
+    case InputKind::cpp_header:
+        return "CPP_" + platform_tag + "_HEADER_FILES";
+
+    case InputKind::cpp_source:
+        return "CPP_" + platform_tag + "_SOURCE_FILES";
+
+    case InputKind::nasm_source:
+        return "NASM_" + platform_tag + "_SOURCE_FILES";
+    }
+    return "";
+}
+
+// Adds the files of a group with conditions to the variable for its condition, creating the variable if this is
+// the first group with that condition.
+void AddConditionalGroup(const CollectedGroup& group, std::vector<ConditionalFilesVariable>& variables,
+    Ishiko::Error& error)
+{
+    std::string condition = CompileConditions(group.m_conditions, error);
+    if (error)
+    {
+        return;
+    }
+
+    std::string name = GetConditionalVariableName(group.m_kind, group.m_conditions);
+    for (ConditionalFilesVariable& variable : variables)
+    {
+        if (variable.m_condition == condition)
+        {
+            variable.m_files.insert(variable.m_files.end(), group.m_files.begin(), group.m_files.end());
+            return;
+        }
+        if (variable.m_name == name)
+        {
+            // TODO: choose distinct names instead
+            Fail(ErrorCategory::Value::generic_error, "different conditions for variable " + name, __FILE__, __LINE__,
+                error);
+            return;
+        }
+    }
+
+    ConditionalFilesVariable variable;
+    variable.m_name = name;
+    variable.m_condition = condition;
+    variable.m_files = group.m_files;
+    variables.push_back(variable);
+}
+
+// Decides which variables to define: one for each kind that has at least one group, listing the files of the
+// groups of that kind without conditions, and one for each distinct condition on the other groups of that kind.
+CollectedInputs AnalyzeGroups(const std::vector<CollectedGroup>& groups, Ishiko::Error& error)
 {
     CollectedInputs result;
     for (InputKind kind : { InputKind::cpp_header, InputKind::cpp_source, InputKind::nasm_source })
@@ -227,10 +390,23 @@ CollectedInputs AnalyzeGroups(const std::vector<CollectedGroup>& groups)
         bool has_groups = false;
         for (const CollectedGroup& group : groups)
         {
-            if (group.m_kind == kind)
+            if (group.m_kind != kind)
             {
-                has_groups = true;
+                continue;
+            }
+
+            has_groups = true;
+            if (group.m_conditions.empty())
+            {
                 variable.m_files.insert(variable.m_files.end(), group.m_files.begin(), group.m_files.end());
+            }
+            else
+            {
+                AddConditionalGroup(group, variable.m_conditional_variables, error);
+                if (error)
+                {
+                    return result;
+                }
             }
         }
         if (has_groups)
@@ -240,19 +416,45 @@ CollectedInputs AnalyzeGroups(const std::vector<CollectedGroup>& groups)
     }
     for (const CollectedGroup& group : groups)
     {
+        if (!group.m_conditions.empty() && !group.m_include_directories.empty())
+        {
+            // TODO: support this
+            Fail(ErrorCategory::Value::generic_error,
+                "include directories are not supported on an input group with conditions", __FILE__, __LINE__, error);
+            return result;
+        }
         result.m_private_include_directories.insert(result.m_private_include_directories.end(),
             group.m_include_directories.begin(), group.m_include_directories.end());
     }
     return result;
 }
 
-// Writes a set() command for each variable.
+// Writes a set() command for each variable, then appends the conditional ones to the variable for their kind
+// inside if() blocks. The variable for a kind is set even if it has no files of its own, so that nothing inherited
+// from an enclosing scope leaks in when no condition holds.
 void WriteInputs(CMakeListsWriter& writer, const CollectedInputs& inputs)
 {
     for (const FilesVariable& variable : inputs.m_variables)
     {
         writer.writeBlankLine();
         writer.writeSetCommand(variable.m_name, variable.m_files);
+        for (const ConditionalFilesVariable& conditional_variable : variable.m_conditional_variables)
+        {
+            writer.writeBlankLine();
+            writer.writeSetCommand(conditional_variable.m_name, conditional_variable.m_files);
+        }
+    }
+
+    for (const FilesVariable& variable : inputs.m_variables)
+    {
+        for (const ConditionalFilesVariable& conditional_variable : variable.m_conditional_variables)
+        {
+            writer.writeBlankLine();
+            writer.writeIfCommand(conditional_variable.m_condition);
+            writer.writeListAppendCommand(variable.m_name,
+                std::vector<std::string>(1, "${" + conditional_variable.m_name + "}"));
+            writer.writeEndIfCommand();
+        }
     }
 }
 
@@ -298,7 +500,11 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
         // and the user include directories declared on those groups become the target's PRIVATE include
         // directories.
         std::vector<CollectedGroup> groups = CollectGroups(recipe.inputGroups(), build_file_dir, output_dir);
-        CollectedInputs inputs = AnalyzeGroups(groups);
+        CollectedInputs inputs = AnalyzeGroups(groups, error);
+        if (error)
+        {
+            return;
+        }
         WriteInputs(writer, inputs);
 
         std::vector<std::string> variable_references;
