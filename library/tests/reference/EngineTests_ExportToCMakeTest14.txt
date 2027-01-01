@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(example LANGUAGES CXX)
+
+set(CPP_SOURCE_FILES
+    src/my_library.cpp
+)
+
+set(CPP_WINDOWS_LINUX_SOURCE_FILES
+    src/either1.cpp
+    src/either2.cpp
+)
+
+set(CPP_WINDOWS_LINUX_2_SOURCE_FILES
+    src/both.cpp
+)
+
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND CPP_SOURCE_FILES
+        ${CPP_WINDOWS_LINUX_SOURCE_FILES}
+    )
+endif()
+
+if(WIN32 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND CPP_SOURCE_FILES
+        ${CPP_WINDOWS_LINUX_2_SOURCE_FILES}
+    )
+endif()
+
+add_library(example STATIC
+    ${CPP_SOURCE_FILES}
+)
