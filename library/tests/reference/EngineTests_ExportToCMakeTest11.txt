@@ -2,39 +2,10 @@ cmake_minimum_required(VERSION 3.16)
 project(example LANGUAGES CXX)
 
 set(CPP_SOURCE_FILES
-    src/my_library.cpp
+    src/my_library1.cpp
+    src/my_library2.cpp
 )
-
-set(CPP_WINDOWS_SOURCE_FILES
-    src/windows/my_library_windows.cpp
-)
-
-set(CPP_LINUX_SOURCE_FILES
-    src/linux/my_library_linux.cpp
-)
-
-if(WIN32)
-    list(APPEND CPP_SOURCE_FILES
-        ${CPP_WINDOWS_SOURCE_FILES}
-    )
-endif()
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND CPP_SOURCE_FILES
-        ${CPP_LINUX_SOURCE_FILES}
-    )
-endif()
 
 add_library(example STATIC
     ${CPP_SOURCE_FILES}
 )
-
-target_include_directories(example PRIVATE
-    include
-)
-
-if(WIN32)
-    target_include_directories(example PRIVATE
-        src/windows
-    )
-endif()
