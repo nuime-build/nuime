@@ -5,6 +5,9 @@
 #include <Nuime/BuildFiles/CMake/CMakeListsWriter.hpp>
 #include <Nuime/BuildFiles/Nuime/NuimeWellKnownStrings.hpp>
 #include <boost/filesystem.hpp>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 using namespace Nuime;
 
@@ -107,14 +110,28 @@ std::vector<std::string> GetCMakeLanguages(const std::vector<NuimeRecipe>& recip
     return languages;
 }
 
-// Writes a set() command for each recognised source/header input group and records a reference to the
-// variable it defines, and gathers the user include directories declared on those groups. Paths are
-// resolved against each group's base (relative to the build file's directory) and then re-expressed
-// relative to the generated CMakeLists.txt directory.
-void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGroup>& input_groups,
-    const boost::filesystem::path& build_file_dir, const boost::filesystem::path& output_dir,
-    std::vector<std::string>& variable_references, std::vector<std::string>& private_include_directories)
+// A CMake variable and the files it lists.
+struct FilesVariable
 {
+    std::string m_name;
+    std::vector<std::string> m_files;
+};
+
+// What the input groups of a recipe contribute to the CMake file.
+struct CollectedInputs
+{
+    std::vector<FilesVariable> m_variables;
+    std::vector<std::string> m_private_include_directories;
+};
+
+// Gathers the files of the recognised source/header input groups, and the user include directories declared on
+// those groups. Groups of the same kind are merged into one variable. Paths are resolved against each group's
+// base (relative to the build file's directory) and then re-expressed relative to the generated CMakeLists.txt
+// directory.
+CollectedInputs CollectInputs(const std::vector<NuimeInputGroup>& input_groups,
+    const boost::filesystem::path& build_file_dir, const boost::filesystem::path& output_dir)
+{
+    CollectedInputs result;
     for (const NuimeInputGroup& input_group : input_groups)
     {
         std::string variable_name;
@@ -149,9 +166,19 @@ void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGrou
             files.push_back(source.lexically_relative(output_dir).generic_string());
         }
 
-        writer.writeBlankLine();
-        writer.writeSetCommand(variable_name, files);
-        variable_references.push_back("${" + variable_name + "}");
+        auto variable = std::find_if(result.m_variables.begin(), result.m_variables.end(),
+            [&variable_name](const FilesVariable& other) { return (other.m_name == variable_name); });
+        if (variable == result.m_variables.end())
+        {
+            FilesVariable new_variable;
+            new_variable.m_name = variable_name;
+            new_variable.m_files = files;
+            result.m_variables.push_back(new_variable);
+        }
+        else
+        {
+            variable->m_files.insert(variable->m_files.end(), files.begin(), files.end());
+        }
 
         for (const NuimeProperty& property : input_group.properties().properties())
         {
@@ -163,9 +190,21 @@ void WriteInputGroups(CMakeListsWriter& writer, const std::vector<NuimeInputGrou
                     directory = build_file_dir / directory;
                 }
                 directory = directory.lexically_normal();
-                private_include_directories.push_back(directory.lexically_relative(output_dir).generic_string());
+                result.m_private_include_directories.push_back(
+                    directory.lexically_relative(output_dir).generic_string());
             }
         }
+    }
+    return result;
+}
+
+// Writes a set() command for each variable.
+void WriteInputs(CMakeListsWriter& writer, const CollectedInputs& inputs)
+{
+    for (const FilesVariable& variable : inputs.m_variables)
+    {
+        writer.writeBlankLine();
+        writer.writeSetCommand(variable.m_name, variable.m_files);
     }
 }
 
@@ -207,13 +246,17 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
         bool is_executable = target.hasLabel(WellKnownStrings::k_executable);
         bool is_static_library = target.hasLabel(WellKnownStrings::k_static_library);
 
-        // Each recognised input group becomes a CMake variable (referenced by add_library/add_executable),
+        // Each recognised kind of input becomes a CMake variable (referenced by add_library/add_executable),
         // and the user include directories declared on those groups become the target's PRIVATE include
         // directories.
+        CollectedInputs inputs = CollectInputs(recipe.inputGroups(), build_file_dir, output_dir);
+        WriteInputs(writer, inputs);
+
         std::vector<std::string> variable_references;
-        std::vector<std::string> private_include_directories;
-        WriteInputGroups(writer, recipe.inputGroups(), build_file_dir, output_dir, variable_references,
-            private_include_directories);
+        for (const FilesVariable& variable : inputs.m_variables)
+        {
+            variable_references.push_back("${" + variable.m_name + "}");
+        }
 
         // The artifact name is the recipe's first output, falling back to the target name. The base of
         // that same output group, if any, is the directory the built artifact should be placed in.
@@ -298,10 +341,10 @@ void Engine::exportToCMake(const boost::filesystem::path& output_path, Ishiko::E
             writer.writeSetTargetPropertiesCommand(name, "OUTPUT_NAME", output_name);
         }
 
-        if (!private_include_directories.empty())
+        if (!inputs.m_private_include_directories.empty())
         {
             writer.writeBlankLine();
-            writer.writeTargetIncludeDirectoriesCommand(name, "PRIVATE", private_include_directories);
+            writer.writeTargetIncludeDirectoriesCommand(name, "PRIVATE", inputs.m_private_include_directories);
         }
     }
 

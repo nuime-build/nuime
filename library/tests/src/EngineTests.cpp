@@ -21,6 +21,7 @@ EngineTests::EngineTests(const Ishiko::TestNumber& number, const Ishiko::TestCon
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 8", ExportToCMakeTest8);
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 9", ExportToCMakeTest9);
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 10", ExportToCMakeTest10);
+    append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 11", ExportToCMakeTest11);
 }
 
 void EngineTests::LoadTest1(Ishiko::Test& test)
@@ -234,6 +235,28 @@ void EngineTests::ExportToCMakeTest10(Ishiko::Test& test)
     boost::filesystem::path input_path =
         test.context().getOutputPath("minimal_static_library_nasm_only.nuime");
     boost::filesystem::copy_file(test.context().getDataPath("minimal_static_library_nasm_only.nuime"),
+        input_path, boost::filesystem::copy_options::overwrite_existing);
+    boost::filesystem::path output_path = test.context().getOutputPath(output_name);
+
+    Engine engine;
+
+    Ishiko::Error error;
+    engine.load(input_path, error);
+    ISHIKO_TEST_ABORT_IF(error);
+
+    engine.exportToCMake(output_path, error);
+
+    ISHIKO_TEST_FAIL_IF(error);
+    ISHIKO_TEST_FAIL_IF_OUTPUT_AND_REFERENCE_FILES_NEQ(output_name);
+    ISHIKO_TEST_PASS();
+}
+
+void EngineTests::ExportToCMakeTest11(Ishiko::Test& test)
+{
+    const char* output_name = "EngineTests_ExportToCMakeTest11.txt";
+    boost::filesystem::path input_path =
+        test.context().getOutputPath("minimal_static_library_with_two_source_groups.nuime");
+    boost::filesystem::copy_file(test.context().getDataPath("minimal_static_library_with_two_source_groups.nuime"),
         input_path, boost::filesystem::copy_options::overwrite_existing);
     boost::filesystem::path output_path = test.context().getOutputPath(output_name);
 
