@@ -6,6 +6,7 @@
 
 #include "Nuime/Config.hpp"
 #include "Nuime/Engine.hpp"
+#include "Nuime/ErrorCategory.hpp"
 #include "Nuime/linkoptions.hpp"
 
 #endif

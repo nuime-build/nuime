@@ -35,6 +35,7 @@ library nuime : NuimeBuildFiles
         ../../../include/Nuime.hpp
         ../../../include/Nuime/Config.hpp
         ../../../include/Nuime/Engine.hpp
+        ../../../include/Nuime/ErrorCategory.hpp
         ../../../include/Nuime/linkoptions.hpp
     }
 
@@ -42,5 +43,6 @@ library nuime : NuimeBuildFiles
     {
         ../../src/Config.cpp
         ../../src/Engine.cpp
+        ../../src/ErrorCategory.cpp
     }
 }
