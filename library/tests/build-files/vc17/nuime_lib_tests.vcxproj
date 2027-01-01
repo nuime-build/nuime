@@ -161,10 +161,14 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\src\main.cpp" />
+    <ClCompile Include="..\..\src\ConfigTests.cpp" />
     <ClCompile Include="..\..\src\EngineTests.cpp" />
+    <ClCompile Include="..\..\src\ErrorCategoryTests.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\src\ConfigTests.hpp" />
     <ClInclude Include="..\..\src\EngineTests.hpp" />
+    <ClInclude Include="..\..\src\ErrorCategoryTests.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
