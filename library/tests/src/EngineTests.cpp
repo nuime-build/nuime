@@ -22,6 +22,9 @@ EngineTests::EngineTests(const Ishiko::TestNumber& number, const Ishiko::TestCon
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 9", ExportToCMakeTest9);
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 10", ExportToCMakeTest10);
     append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 11", ExportToCMakeTest11);
+    append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 12", ExportToCMakeTest12);
+    append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 13", ExportToCMakeTest13);
+    append<Ishiko::HeapAllocationErrorsTest>("exportToCMake test 14", ExportToCMakeTest14);
 }
 
 void EngineTests::LoadTest1(Ishiko::Test& test)
@@ -270,5 +273,72 @@ void EngineTests::ExportToCMakeTest11(Ishiko::Test& test)
 
     ISHIKO_TEST_FAIL_IF(error);
     ISHIKO_TEST_FAIL_IF_OUTPUT_AND_REFERENCE_FILES_NEQ(output_name);
+    ISHIKO_TEST_PASS();
+}
+
+void EngineTests::ExportToCMakeTest12(Ishiko::Test& test)
+{
+    const char* output_name = "EngineTests_ExportToCMakeTest12.txt";
+    boost::filesystem::path input_path =
+        test.context().getOutputPath("minimal_static_library_with_platform_conditions.nuime");
+    boost::filesystem::copy_file(test.context().getDataPath("minimal_static_library_with_platform_conditions.nuime"),
+        input_path, boost::filesystem::copy_options::overwrite_existing);
+    boost::filesystem::path output_path = test.context().getOutputPath(output_name);
+
+    Engine engine;
+
+    Ishiko::Error error;
+    engine.load(input_path, error);
+    ISHIKO_TEST_ABORT_IF(error);
+
+    engine.exportToCMake(output_path, error);
+
+    ISHIKO_TEST_FAIL_IF(error);
+    ISHIKO_TEST_FAIL_IF_OUTPUT_AND_REFERENCE_FILES_NEQ(output_name);
+    ISHIKO_TEST_PASS();
+}
+
+void EngineTests::ExportToCMakeTest13(Ishiko::Test& test)
+{
+    const char* output_name = "EngineTests_ExportToCMakeTest13.txt";
+    boost::filesystem::path input_path =
+        test.context().getOutputPath("minimal_static_library_windows_only.nuime");
+    boost::filesystem::copy_file(test.context().getDataPath("minimal_static_library_windows_only.nuime"),
+        input_path, boost::filesystem::copy_options::overwrite_existing);
+    boost::filesystem::path output_path = test.context().getOutputPath(output_name);
+
+    Engine engine;
+
+    Ishiko::Error error;
+    engine.load(input_path, error);
+    ISHIKO_TEST_ABORT_IF(error);
+
+    engine.exportToCMake(output_path, error);
+
+    ISHIKO_TEST_FAIL_IF(error);
+    ISHIKO_TEST_FAIL_IF_OUTPUT_AND_REFERENCE_FILES_NEQ(output_name);
+    ISHIKO_TEST_PASS();
+}
+
+void EngineTests::ExportToCMakeTest14(Ishiko::Test& test)
+{
+    const char* output_name = "EngineTests_ExportToCMakeTest14.txt";
+    boost::filesystem::path input_path =
+        test.context().getOutputPath("minimal_static_library_with_unsupported_condition.nuime");
+    boost::filesystem::copy_file(test.context().getDataPath("minimal_static_library_with_unsupported_condition.nuime"),
+        input_path, boost::filesystem::copy_options::overwrite_existing);
+    boost::filesystem::path output_path = test.context().getOutputPath(output_name);
+
+    Engine engine;
+
+    Ishiko::Error error;
+    engine.load(input_path, error);
+    ISHIKO_TEST_ABORT_IF(error);
+
+    engine.exportToCMake(output_path, error);
+
+    // Only the platform axis can be compiled to CMake for now: anything else must fail rather than build the
+    // group unconditionally.
+    ISHIKO_TEST_FAIL_IF_NOT(error);
     ISHIKO_TEST_PASS();
 }
