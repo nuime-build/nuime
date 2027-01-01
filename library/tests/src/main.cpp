@@ -25,9 +25,9 @@ int main(int argc, char* argv[])
         TestHarness the_test_harness("Nuime Library Tests", configuration);
 
         TestSequence& the_tests = the_test_harness.tests();
+        the_tests.append<ErrorCategoryTests>();
         the_tests.append<ConfigTests>();
         the_tests.append<EngineTests>();
-        the_tests.append<ErrorCategoryTests>();
 
         return the_test_harness.run();
     }
